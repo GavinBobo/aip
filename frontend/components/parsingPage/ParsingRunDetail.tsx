@@ -64,6 +64,7 @@ export const ParsingRunDetailView = ({ runId }: { runId: string }) => {
 	const [selected, setSelected] = useState<{ page: number; idx: number } | null>(null);
 	const [draft, setDraft] = useState<string | null>(null);
 	const [saving, setSaving] = useState(false);
+	const [vlmBusy, setVlmBusy] = useState(false);
 	const [notice, setNotice] = useState<string | null>(null);
 	const [previous, setPrevious] = useState<ParsingRunDetail | null>(null);
 
@@ -144,6 +145,23 @@ export const ParsingRunDetailView = ({ runId }: { runId: string }) => {
 			return;
 		}
 		router.push(`/parsing/tasks/${encodeURIComponent(response.data.id)}`);
+	};
+
+	const parseWithVlm = async () => {
+		if (run == null || vlmBusy) return;
+		setVlmBusy(true);
+		setError(null);
+		setNotice(null);
+		const response = await parsingApi.vlmParse(run.id, pageIndex);
+		setVlmBusy(false);
+		if (response.error || !response.data) {
+			setError(response.message ?? t('The vision model could not read this page.'));
+			return;
+		}
+		setRun(response.data);
+		setSelected(null);
+		setDraft(null);
+		setNotice(t('This page was re-read by the vision model.'));
 	};
 
 	const compare = async () => {
@@ -237,6 +255,17 @@ export const ParsingRunDetailView = ({ runId }: { runId: string }) => {
 								onClick={() => void reparse()}
 							>
 								{t('Reparse')}
+							</Button>
+							<Button
+								theme={ButtonTheme.Secondary}
+								size={Size.SMALL}
+								disabled={vlmBusy || run.status === 'running'}
+								title={t('Read page {0} with the configured vision model.', {
+									0: (currentPage?.page_num ?? 0) + 1,
+								})}
+								onClick={() => void parseWithVlm()}
+							>
+								{vlmBusy ? t('Reading with VLM...') : t('Parse with VLM')}
 							</Button>
 							<Button
 								theme={ButtonTheme.Secondary}

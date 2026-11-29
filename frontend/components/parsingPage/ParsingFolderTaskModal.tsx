@@ -182,6 +182,11 @@ export const ParsingFolderTaskModal = ({ open, onClose, onCreated }: Props) => {
 							'Choose any folder the deployment server can read. Every PDF or image in it and its subfolders becomes one parsing document in the task.',
 						)}
 					</p>
+					<p className="mt-1 text-xs text-secondary dark:text-zinc-400">
+						{t(
+							'Files are read from that folder when the task runs; nothing is uploaded or copied.',
+						)}
+					</p>
 				</div>
 				<button
 					type="button"

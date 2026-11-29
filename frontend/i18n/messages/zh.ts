@@ -7,6 +7,14 @@
  * components. `{name}` placeholders mirror the source.
  */
 export const zh: Record<string, string> = {
+	'Files are read from that folder when the task runs; nothing is uploaded or copied.':
+		'任务运行时直接读取该文件夹中的文件，不会上传或复制。',
+	'Parse with VLM': '由 VLM 解析',
+	'Reading with VLM...': 'VLM 解析中...',
+	'The vision model could not read this page.': '多模态模型无法解析这一页。',
+	'This page was re-read by the vision model.': '这一页已由多模态模型重新解析。',
+	'Read page {0} with the configured vision model.':
+		'用已配置的多模态模型重新解析第 {0} 页。',
 	// Navigation and page names
 	Chat: '对话',
 	Discovery: '发现',

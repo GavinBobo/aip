@@ -408,6 +408,12 @@ export const parsingApi = {
 	reparse: (id: string) =>
 		requests.post<{ data: ParsingTask }>(`parsing/runs/${encodeURIComponent(id)}/reparse`),
 
+	vlmParse: (id: string, page: number) =>
+		requests.post<{ data: ParsingRunDetail }>(
+			`parsing/runs/${encodeURIComponent(id)}/vlm-parse`,
+			{ page },
+		),
+
 	removeRun: (id: string) =>
 		requests.delete<{ data: { id: string } }>(`parsing/runs/${encodeURIComponent(id)}`),
 

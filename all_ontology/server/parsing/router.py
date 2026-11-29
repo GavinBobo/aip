@@ -34,6 +34,7 @@ from all_ontology.parsing import service
 from all_ontology.parsing import settings as parsing_settings
 from all_ontology.parsing import sources as parsing_sources
 from all_ontology.parsing import store
+from all_ontology.parsing.model.client import model_client
 from all_ontology.parsing.tasks import INSTANCE_ID, task_store
 from all_ontology.server.identity import resolve_internal_user
 from all_ontology.server.responses import (
@@ -58,6 +59,21 @@ from all_ontology.server.responses import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+#: Tokens for one page read by the vision model. The image-understanding
+#: default (1024) is sized for a figure; a full page needs more room.
+PAGE_VLM_MAX_TOKENS = int(os.environ.get("PARSING_PAGE_VLM_MAX_TOKENS", "4096"))
+
+#: The manual "read this page with the VLM" prompt. Deliberately separate from
+#: the image-understanding prompt: that one describes a figure, this one
+#: transcribes a page.
+PAGE_VLM_PROMPT = (
+    "Transcribe this document page as GitHub-flavoured Markdown. Keep the "
+    "reading order, headings, lists, tables and formulas; write tables as "
+    "HTML and formulas as $$...$$. Return only the transcription - no "
+    "commentary, no description of the image, and no invented text. Write "
+    "[illegible] where the page cannot be read."
+)
 
 
 def _task_feature_config(options: dict[str, Any]) -> str:
@@ -839,6 +855,106 @@ async def reparse_parsing_run(run_id: str, request: Request) -> dict:
         documents=[document],
     )
     return {"data": task}
+
+
+def _vlm_page_edits(
+    page_num: int, blocks: list[dict[str, Any]], text: str
+) -> list[dict[str, Any]]:
+    """Edits that replace one page's text with a single VLM transcription.
+
+    Edits can only update blocks that already exist, so the transcription goes
+    into the page's first block and every other block is emptied. Keeping the
+    old blocks alongside it would leave the Markdown mixing the old OCR with
+    the new reading. The stored result itself is untouched, so the original is
+    still available.
+    """
+    ordered = sorted(blocks, key=lambda block: int(block.get("idx") or 0))
+    edits = [
+        {
+            "page": page_num,
+            "idx": int(ordered[0].get("idx") or 0),
+            "content": text,
+            "format": "markdown",
+        }
+    ]
+    for block in ordered[1:]:
+        edits.append(
+            {
+                "page": page_num,
+                "idx": int(block.get("idx") or 0),
+                "content": "",
+                "format": block.get("format") or "text",
+            }
+        )
+    return edits
+
+
+@router.post("/parsing/runs/{run_id}/vlm-parse", response_model=ParsingRunResponse)
+async def vlm_parse_parsing_run_page(
+    run_id: str, request: Request, body: dict[str, Any] | None = None
+) -> dict:
+    """Re-read one page with the configured vision model.
+
+    The pipeline's own recognition is strongest on clean scans; a photographed
+    or heavily styled page can come out garbled. This asks the multimodal model
+    for a full transcription of the rendered page and records it as block
+    edits, so the correction is attributable and the stored result survives.
+    """
+    detail = _run_detail(run_id)
+    pages = ((detail.get("outputs") or {}).get("json") or {}).get("pages") or []
+    if not pages:
+        raise HTTPException(status_code=409, detail="This result has no pages to read.")
+    index = int((body or {}).get("page") or 0)
+    if index < 0 or index >= len(pages):
+        raise HTTPException(status_code=422, detail="Unknown page index.")
+    page = pages[index]
+    blocks = [block for block in (page.get("blocks") or []) if isinstance(block, dict)]
+    if not blocks:
+        raise HTTPException(
+            status_code=409, detail="This page has no blocks to replace."
+        )
+    page_num = int(page.get("page_num") or 0)
+    instance_id = detail.get("instance_id")
+    if not instance_id:
+        raise HTTPException(status_code=409, detail="This result has no stored source.")
+    instance = service.instance_from_id(instance_id)
+
+    # The page route renders source pages; a task that started at page 40
+    # stores its first page as page_num 0 and the UI adds the offset back.
+    source_index = page_num
+    page_range = (detail.get("options") or {}).get("page_range")
+    if isinstance(page_range, list) and len(page_range) == 2:
+        source_index = max(0, int(page_range[0]) - 1 + page_num)
+    image_bytes, _ = service.render_page(instance, source_index)
+
+    import cv2
+    import numpy as np
+
+    image = cv2.imdecode(np.frombuffer(image_bytes, np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise HTTPException(
+            status_code=422, detail="The page image could not be decoded."
+        )
+    try:
+        text = await model_client.describe_image(
+            PAGE_VLM_PROMPT, image, max_tokens=PAGE_VLM_MAX_TOKENS
+        )
+    except Exception as error:  # noqa: BLE001 - the caller needs the reason
+        raise HTTPException(
+            status_code=502,
+            detail=f"The vision model could not read this page: {error}",
+        ) from error
+    text = str(text or "").strip()
+    if not text:
+        raise HTTPException(
+            status_code=502, detail="The vision model returned an empty reading."
+        )
+    store.save_block_edits(
+        run_id,
+        _vlm_page_edits(page_num, blocks, text),
+        edited_by=resolve_internal_user(request, required=False),
+    )
+    return {"data": _run_detail(run_id)}
 
 
 def _export_name(run: dict[str, Any]) -> str:

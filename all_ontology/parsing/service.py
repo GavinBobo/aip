@@ -41,7 +41,10 @@ from all_ontology.parsing.pipeline.errors import (
     get_public_error_message,
 )
 from all_ontology.parsing.pipeline.orchestrator import process_document
-from all_ontology.parsing.pipeline.postprocess.picture_postprocess import document_slug
+from all_ontology.parsing.pipeline.postprocess.picture_postprocess import (
+    DOCUMENT_DIR_RE,
+    document_slug,
+)
 from all_ontology.parsing.tasks import task_store
 from all_ontology.parsing.utils.pdf import pdf_to_images
 
@@ -55,6 +58,10 @@ _UNSAFE_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 #: newest-last), unique enough for concurrent uploads, and safe as a path
 #: segment — the asset route and the instance routes both use it verbatim.
 _RUN_ID = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
+
+#: Written inside a run directory whose source is a server file read in place,
+#: instead of a copy of the upload.
+LINKED_SOURCE_FILE = "source.json"
 
 
 @dataclass(frozen=True)
@@ -70,6 +77,9 @@ class Instance:
     run: str
     directory: Path
     source: Path
+    #: True when ``source`` is a server file read in place rather than a copy
+    #: under ``directory``. Deleting the run must never remove that original.
+    linked: bool = False
 
     @property
     def id(self) -> str:
@@ -419,6 +429,43 @@ def create_instance(file_bytes: bytes, file_name: str) -> Instance | None:
         return None
 
 
+def link_instance(source: Path, display_name: str) -> Instance | None:
+    """Start a run that reads ``source`` in place instead of copying it.
+
+    This is the folder-task path: the operator names a directory on the
+    deployment host, so the bytes are already where the parser can read them.
+    Copying them into the upload directory would duplicate the whole folder and
+    re-impose the browser upload limit on files that never travelled over HTTP.
+
+    The run directory still exists: it holds ``result.json``, the block data
+    and the extracted images, and ``source.json`` records the file this run
+    points at. Returning ``None`` when the marker cannot be written keeps the
+    same contract as :func:`create_instance` - a read-only volume costs the
+    stored copy, not the answer.
+    """
+    document = document_slug(display_name)
+    run = f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+    directory = Path(settings.pipeline.upload_dir) / document / run
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / LINKED_SOURCE_FILE).write_text(
+            json.dumps({"path": str(source), "name": display_name}),
+            encoding="utf-8",
+        )
+    except OSError:
+        logger.warning(
+            "Could not record the linked source under %s", directory, exc_info=True
+        )
+        return None
+    return Instance(
+        document=document,
+        run=run,
+        directory=directory,
+        source=source,
+        linked=True,
+    )
+
+
 def write_result(instance: Instance, result: dict[str, Any]) -> Path | None:
     """Persist one run's answer beside its source, for the instances list.
 
@@ -497,16 +544,49 @@ def list_instances(limit: int = 50) -> list[dict[str, Any]]:
 
 
 def _instance_or_404(document: str, run: str) -> Instance:
-    if not document_slug(document) == document or not _RUN_ID.match(run):
+    # ``fullmatch``: ``$`` would also accept a trailing newline, which is not a
+    # name this service ever writes.
+    if DOCUMENT_DIR_RE.fullmatch(document) is None or _RUN_ID.fullmatch(run) is None:
         raise HTTPException(status_code=404, detail="Instance not found")
     directory = Path(settings.pipeline.upload_dir) / document / run
     if not directory.is_dir():
         raise HTTPException(status_code=404, detail="Instance not found")
+    manifest = directory / LINKED_SOURCE_FILE
+    if manifest.is_file():
+        return Instance(
+            document=document,
+            run=run,
+            directory=directory,
+            source=_linked_source(manifest),
+            linked=True,
+        )
     sources = [
         p for p in directory.iterdir() if p.is_file() and p.name != "result.json"
     ]
     source = sources[0] if sources else directory / "source"
     return Instance(document=document, run=run, directory=directory, source=source)
+
+
+def _linked_source(manifest: Path) -> Path:
+    """The server file a linked run points at, whether or not it still exists.
+
+    Existence is deliberately not checked here: deleting a run whose source has
+    since been moved must still work, and the worker already reports a missing
+    source as ``SOURCE_MISSING``.
+    """
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise HTTPException(
+            status_code=500, detail="The linked source record could not be read"
+        ) from error
+    raw = str(data.get("path") or "") if isinstance(data, dict) else ""
+    source = Path(raw)
+    if not raw or not source.is_absolute():
+        raise HTTPException(
+            status_code=500, detail="The linked source record is invalid"
+        )
+    return source
 
 
 def read_instance(document: str, run: str) -> dict[str, Any]:

@@ -36,7 +36,20 @@ def document_slug(file_name: str) -> str:
     """
     stem = os.path.splitext(file_name)[0]
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-.")
-    return slug[:60] or "document"
+    # Truncation can leave a trailing ``-`` or ``.``; Windows drops such a
+    # suffix when it creates the directory, so the stored name and the name on
+    # disk would disagree. Strip again after cutting.
+    return slug[:60].strip("-.") or "document"
+
+
+#: Every name :func:`document_slug` can produce, and nothing else: one path
+#: segment, no separators, no leading dot, at most 60 characters.
+#:
+#: Resolving a stored instance id must check this directly. Re-running
+#: :func:`document_slug` on the directory name is not a valid check: it strips
+#: whatever follows the last dot, so a perfectly good ``report.v2`` reads back
+#: as ``report`` and every document whose slug contains a dot 404s.
+DOCUMENT_DIR_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,59}")
 
 
 def _encode(image: np.ndarray, extension: str = ".png") -> bytes:

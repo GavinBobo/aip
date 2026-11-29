@@ -67,7 +67,17 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-	// Run on all pages (for the auth gate), excluding Next internals and static
-	// assets.
-	matcher: ['/((?!_next/static|_next/image|favicon.svg|.*\\.svg$).*)'],
+	// Run on all pages (for the auth gate), excluding Next internals, static
+	// assets and `/api`.
+	//
+	// `/api` is excluded on purpose. Every API route already enforces its own
+	// access through `withPublic` / `withPermission`, and the only thing this
+	// proxy would add is `x-all-ontology-pathname`, which no route handler reads
+	// (it exists for `auth-guards.ts` and the root layout, both page-level).
+	// Running here is not free: when a request matches the proxy, Next clones
+	// its body so the proxy and the handler can both read it, and that clone is
+	// capped at 10 MB by default. A larger PDF upload was cut off at the cap and
+	// reached the parser truncated; leaving `/api` out keeps the body intact and
+	// leaves `PARSING_MAX_UPLOAD_BYTES` (backend) as the one real limit.
+	matcher: ['/((?!api/|_next/static|_next/image|favicon.svg|.*\\.svg$).*)'],
 };

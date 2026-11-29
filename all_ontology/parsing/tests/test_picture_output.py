@@ -26,12 +26,15 @@ from all_ontology.parsing.config.settings import settings
 from all_ontology.parsing.service import (
     create_instance,
     delete_instance,
+    instance_from_id,
+    instance_source,
     list_instances,
     read_instance,
     write_result,
 )
 from all_ontology.parsing.pipeline.models import Block, BlockType, ContentFormat
 from all_ontology.parsing.pipeline.postprocess.picture_postprocess import (
+    DOCUMENT_DIR_RE,
     document_slug,
     postprocess_picture,
 )
@@ -201,3 +204,55 @@ def test_instance_ids_cannot_walk_out_of_the_upload_directory(
     with pytest.raises(HTTPException) as caught:
         read_instance(document, run)
     assert caught.value.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "file_name",
+    [
+        "Report.v2.final.pdf",
+        "a" * 70 + ".pdf",
+        "Quarter 3 / 报表.pdf",
+        "invoice#1 (draft).pdf",
+    ],
+)
+def test_a_name_with_dots_or_at_the_length_cap_still_resolves(
+    asset_dir: Path, monkeypatch: pytest.MonkeyPatch, file_name: str
+) -> None:
+    """The stored directory name is the id; re-deriving it was the bug.
+
+    ``document_slug`` strips a trailing `.suffix`, so a stored ``report.v2``
+    read back as ``report``, every instance whose slug contained a dot answered
+    404, and the worker reported it as an internal error.
+    """
+    monkeypatch.setattr(settings.pipeline, "upload_dir", str(asset_dir), raising=False)
+
+    instance = create_instance(b"%PDF-1.4 fake", file_name)
+    assert instance is not None
+    assert DOCUMENT_DIR_RE.fullmatch(instance.document)
+    assert instance_from_id(instance.id).id == instance.id
+
+
+@pytest.mark.parametrize(
+    "document", ["..", ".", "a/b", "a\\b", "a" * 61, "_" * 61, "abc\n"]
+)
+def test_the_document_segment_is_one_plain_directory_name(document: str) -> None:
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as caught:
+        instance_source(document, "20260101-000000-abcdef")
+    assert caught.value.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "file_name",
+    [
+        "Report.v2.final.pdf",
+        "a" * 70 + ".pdf",
+        "..\\..\\etc\\passwd",
+        "报表 2026.01.pdf",
+    ],
+)
+def test_every_slug_a_file_name_produces_is_a_valid_document_directory(
+    file_name: str,
+) -> None:
+    assert DOCUMENT_DIR_RE.fullmatch(document_slug(file_name))

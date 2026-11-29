@@ -20,6 +20,8 @@ import os
 import time
 from typing import Any
 
+from fastapi import HTTPException
+
 from all_ontology.parsing import service
 from all_ontology.parsing import settings as parsing_settings
 from all_ontology.parsing import store
@@ -186,7 +188,24 @@ class ParsingWorker:
                 error_message="找不到该文件的源文件",
             )
             return
-        instance = await asyncio.to_thread(service.instance_from_id, instance_id)
+        try:
+            instance = await asyncio.to_thread(service.instance_from_id, instance_id)
+        except HTTPException as error:
+            # The row outlived its files (a wiped upload volume, a database
+            # restored without one). That is a missing source, not a crash:
+            # retrying cannot find it, and "internal error" tells the reader
+            # nothing about what to restore.
+            if error.status_code != 404:
+                raise
+            await asyncio.to_thread(
+                store.finish_run_failure,
+                run_id="",
+                task_id=task_id,
+                document_id=document_id,
+                error_code="SOURCE_MISSING",
+                error_message="找不到该文件的源文件",
+            )
+            return
         if not instance.source.is_file():
             await asyncio.to_thread(
                 store.finish_run_failure,

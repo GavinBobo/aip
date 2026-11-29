@@ -13,13 +13,75 @@ deployments; empty means "anything this process can read".
 
 from __future__ import annotations
 
+import hashlib
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 #: Directories with this many characters or more are still valid; the limit is
 #: for error messages, not path validation.
 _MAX_DISPLAY_PATH = 500
+
+
+@dataclass(frozen=True)
+class ServerFile:
+    """One file the deployment host can read, measured without copying it."""
+
+    path: Path
+    size: int
+    sha256: str
+    md5: str
+    mtime: float
+
+
+def _resolve_source_file(raw_path: str) -> Path:
+    """The absolute, existing file a request named, inside the allowlist."""
+    raw = str(raw_path or "").strip()
+    if not raw:
+        raise ValueError("A file path is required.")
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = Path.cwd() / candidate
+    try:
+        source = candidate.resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        raise ValueError(f"Cannot open {raw!r}: {error}") from error
+    if not source.is_file():
+        raise ValueError(f"{raw!r} is not a file.")
+    _ensure_allowed(source)
+    return source
+
+
+def inspect_server_file(raw_path: str) -> ServerFile:
+    """Measure a server file by streaming it; it is neither copied nor buffered.
+
+    Folder tasks point the parser at the file the operator chose, so creation
+    must not read it into memory or duplicate it on disk. The content hashes
+    still exist - the result library uses them to find the previous run of the
+    same bytes - so they are computed chunk by chunk, at constant memory.
+    """
+    source = _resolve_source_file(raw_path)
+    try:
+        stat = source.stat()
+    except OSError as error:
+        raise ValueError(f"Cannot read {str(source)!r}: {error}") from error
+    sha = hashlib.sha256()
+    md5 = hashlib.md5(usedforsecurity=False)
+    try:
+        with source.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                sha.update(chunk)
+                md5.update(chunk)
+    except OSError as error:
+        raise ValueError(f"Cannot read {str(source)!r}: {error}") from error
+    return ServerFile(
+        path=source,
+        size=stat.st_size,
+        sha256=sha.hexdigest(),
+        md5=md5.hexdigest(),
+        mtime=stat.st_mtime,
+    )
 
 
 def _allowed_roots() -> list[Path] | None:

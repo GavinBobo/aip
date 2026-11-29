@@ -258,25 +258,79 @@ export const ParsingWorkspace = () => {
 							setDragging(false);
 							addFiles(event.dataTransfer.files);
 						}}
-						className={`flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-8 text-center transition-colors ${
+						className={`rounded-xl border-2 border-dashed px-4 transition-colors ${
+							files.length === 0 ? 'py-8' : 'py-3'
+						} ${
 							dragging
 								? 'border-[#76b900] bg-[#76b900]/5'
 								: 'border-zinc-300 dark:border-zinc-700'
 						}`}
 					>
-						<span className="flex h-9 w-9 items-center justify-center rounded-full bg-zinc-100 text-secondary dark:bg-zinc-800 dark:text-zinc-300">
-							<Icon name={IconName.Spreadsheet} className="h-4 w-4" />
-						</span>
-						<p className="text-xs text-body dark:text-zinc-300">
-							{t('Drop PDFs or images here, or')}{' '}
-							<button
-								type="button"
-								className="text-[#5c9200] underline dark:text-[#a3e635]"
-								onClick={() => inputRef.current?.click()}
-							>
-								{t('choose files')}
-							</button>
-						</p>
+						<div className="flex flex-col items-center justify-center gap-2 text-center">
+							<span className="flex h-9 w-9 items-center justify-center rounded-full bg-zinc-100 text-secondary dark:bg-zinc-800 dark:text-zinc-300">
+								<Icon name={IconName.Spreadsheet} className="h-4 w-4" />
+							</span>
+							<p className="text-xs text-body dark:text-zinc-300">
+								{t('Drop PDFs or images here, or')}{' '}
+								<button
+									type="button"
+									className="text-[#5c9200] underline dark:text-[#a3e635]"
+									onClick={() => inputRef.current?.click()}
+								>
+									{t('choose files')}
+								</button>
+							</p>
+						</div>
+
+						{files.length > 0 && (
+							<div className="mt-3 space-y-2 border-t border-zinc-200 pt-3 dark:border-zinc-700">
+								<div className="flex items-center justify-between">
+									<h2 className="text-xs font-semibold text-heading dark:text-zinc-100">
+										{t('Queue')} · {files.length}
+									</h2>
+									<button
+										type="button"
+										className="text-[11px] text-secondary underline disabled:opacity-50 dark:text-zinc-400"
+										disabled={busy}
+										onClick={() => setFiles([])}
+									>
+										{t('Clear the queue')}
+									</button>
+								</div>
+								<ul className="max-h-52 space-y-1 overflow-y-auto">
+									{files.map((file) => (
+										<li
+											key={fileKey(file)}
+											className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs"
+										>
+											<span className="min-w-0 flex-1 truncate">
+												{file.name}
+											</span>
+											<span className="shrink-0 text-[10px] text-secondary dark:text-zinc-500">
+												{formatBytes(file.size)}
+											</span>
+											<button
+												type="button"
+												aria-label={t('Remove from the queue')}
+												className="text-secondary hover:text-red-600 disabled:opacity-50 dark:text-zinc-500"
+												disabled={busy}
+												onClick={() =>
+													setFiles((current) =>
+														current.filter(
+															(item) =>
+																fileKey(item) !== fileKey(file),
+														),
+													)
+												}
+											>
+												<Icon name={IconName.Close} className="h-3 w-3" />
+											</button>
+										</li>
+									))}
+								</ul>
+							</div>
+						)}
+
 						<input
 							ref={inputRef}
 							type="file"
@@ -289,52 +343,6 @@ export const ParsingWorkspace = () => {
 							}}
 						/>
 					</div>
-
-					{files.length > 0 && (
-						<div className="space-y-2 rounded-lg border border-zinc-200 p-3 dark:border-zinc-700">
-							<div className="flex items-center justify-between">
-								<h2 className="text-xs font-semibold text-heading dark:text-zinc-100">
-									{t('Queue')} · {files.length}
-								</h2>
-								<button
-									type="button"
-									className="text-[11px] text-secondary underline disabled:opacity-50 dark:text-zinc-400"
-									disabled={busy}
-									onClick={() => setFiles([])}
-								>
-									{t('Clear the queue')}
-								</button>
-							</div>
-							<ul className="max-h-52 space-y-1 overflow-y-auto">
-								{files.map((file) => (
-									<li
-										key={fileKey(file)}
-										className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs"
-									>
-										<span className="min-w-0 flex-1 truncate">{file.name}</span>
-										<span className="shrink-0 text-[10px] text-secondary dark:text-zinc-500">
-											{formatBytes(file.size)}
-										</span>
-										<button
-											type="button"
-											aria-label={t('Remove from the queue')}
-											className="text-secondary hover:text-red-600 disabled:opacity-50 dark:text-zinc-500"
-											disabled={busy}
-											onClick={() =>
-												setFiles((current) =>
-													current.filter(
-														(item) => fileKey(item) !== fileKey(file),
-													),
-												)
-											}
-										>
-											<Icon name={IconName.Close} className="h-3 w-3" />
-										</button>
-									</li>
-								))}
-							</ul>
-						</div>
-					)}
 
 					<div className="space-y-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-700">
 						<h2 className="text-xs font-semibold text-heading dark:text-zinc-100">

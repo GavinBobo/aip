@@ -184,6 +184,44 @@ def _source_metadata(
     }
 
 
+def _validate_source_file(source: Path) -> None:
+    """Reject a server file that is not a PDF or a supported image.
+
+    Only the signature is read; the rest is left alone until the worker
+    parses the file.
+    """
+    try:
+        with source.open("rb") as handle:
+            head = handle.read(16)
+    except OSError as error:
+        raise HTTPException(
+            status_code=422, detail=f"{source.name}: {error}"
+        ) from error
+    _validate_payload(head, source.name)
+
+
+def _linked_source_metadata(
+    source: Path,
+    inspected: parsing_sources.ServerFile,
+    source_mtime: datetime,
+) -> dict[str, Any]:
+    """Metadata for a server file that was measured, not read into memory."""
+    suffix = source.suffix.lower()
+    return {
+        "sha256": inspected.sha256,
+        "source_md5": inspected.md5,
+        "mime_type": mimetypes.guess_type(source.name)[0]
+        or _MIME_BY_SUFFIX.get(suffix),
+        "file_type": suffix.lstrip(".") or "unknown",
+        "size_bytes": inspected.size,
+        # Dimensions come from decoding the image; the parse step does that
+        # anyway, so task creation does not read the file a second time.
+        "page_width": None,
+        "page_height": None,
+        "source_mtime": source_mtime,
+    }
+
+
 def _safe_json(raw: str | None, field: str) -> dict[str, Any]:
     if raw is None or raw.strip() == "":
         return {}
@@ -442,11 +480,16 @@ async def create_parsing_task_from_folder(
 ) -> dict:
     """Create one durable task from every supported document below a folder.
 
-    The source files are copied into the parsing upload directory, so the
-    result survives the shared folder being renamed or disconnected. Each file
-    still gets its own document row and run, which is what makes per-PDF
-    progress and later comparison possible. PDFs and images share the same
-    per-document metadata row.
+    The files stay where they are. The deployment host can already read that
+    folder, so each document records its original path and the worker reads it
+    when the file is parsed - nothing is copied into the upload directory, and
+    the browser upload limit does not apply. Each file still gets its own
+    document row and run, which is what makes per-PDF progress and later
+    comparison possible.
+
+    The trade-off is the other side of that: a folder renamed or unmounted
+    before its queued files are parsed leaves those documents failing as
+    ``SOURCE_MISSING`` rather than serving a stale copy.
     """
     options_data = body.options or {}
     parsed_options, errors = service.build_options(
@@ -486,26 +529,20 @@ async def create_parsing_task_from_folder(
     try:
         for item in found:
             try:
-                source, payload = parsing_sources.read_server_bytes(
-                    item["path"], max_bytes=MAX_UPLOAD_BYTES
-                )
+                inspected = parsing_sources.inspect_server_file(item["path"])
             except ValueError as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error
-            _validate_payload(payload, source.name)
+            source = inspected.path
+            _validate_source_file(source)
             display_name = item["relative"].replace("\\", "/")
-            instance = service.create_instance(payload, display_name)
+            instance = service.link_instance(source, display_name)
             if instance is None:
                 raise HTTPException(
                     status_code=503,
                     detail="无法保存共享文件夹中的文件，请检查解析存储目录是否可写。",
                 )
             stored_instances.append(instance)
-            try:
-                source_mtime = datetime.fromtimestamp(
-                    source.stat().st_mtime, tz=timezone.utc
-                )
-            except OSError:
-                source_mtime = None
+            source_mtime = datetime.fromtimestamp(inspected.mtime, tz=timezone.utc)
             documents.append(
                 {
                     "id": str(uuid.uuid4()),
@@ -513,7 +550,7 @@ async def create_parsing_task_from_folder(
                     "source_name": source.name,
                     "source_path": str(source),
                     "instance_id": instance.id,
-                    **_source_metadata(payload, source.name, source_mtime=source_mtime),
+                    **_linked_source_metadata(source, inspected, source_mtime),
                     "page_start": body.page_start,
                     "page_end": body.page_end,
                 }

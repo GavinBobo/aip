@@ -55,6 +55,8 @@ export const ParsingFolderTaskModal = ({ open, onClose, onCreated }: Props) => {
 	const [scanning, setScanning] = useState(false);
 	const [name, setName] = useState('');
 	const [profile, setProfile] = useState('standard');
+	const [engine, setEngine] = useState<'standard' | 'vlm'>('standard');
+	const [vlmPrompt, setVlmPrompt] = useState('');
 	const [outputFormats, setOutputFormats] = useState<string[]>(['markdown', 'json']);
 	const [keepHeaderFooter, setKeepHeaderFooter] = useState(false);
 	const [elementFormats, setElementFormats] = useState<Record<string, string>>({});
@@ -63,6 +65,9 @@ export const ParsingFolderTaskModal = ({ open, onClose, onCreated }: Props) => {
 	const [submitting, setSubmitting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [healthOk, setHealthOk] = useState<boolean | null>(null);
+	// The VLM engine never touches the layout service, so its own readiness is
+	// what matters there; the standard engine needs both.
+	const [backendOk, setBackendOk] = useState<boolean | null>(null);
 
 	useEffect(() => {
 		if (!open) return;
@@ -75,9 +80,11 @@ export const ParsingFolderTaskModal = ({ open, onClose, onCreated }: Props) => {
 		]).then(([caps, presets, rootListing, health]) => {
 			if (cancelled) return;
 			setHealthOk(health.error || !health.data ? false : health.data.ok);
+			setBackendOk(health.error || !health.data ? false : health.data.backend.ok === true);
 			if (!caps.error && caps.data) {
 				setCapabilities(caps.data);
 				setElementFormats(caps.data.element_format_defaults ?? {});
+				setVlmPrompt((current) => current || (caps.data?.vlm_prompt ?? ''));
 			}
 			if (!presets.error && presets.data) setProfiles(presets.data);
 			if (!rootListing.error && rootListing.data) {
@@ -112,7 +119,7 @@ export const ParsingFolderTaskModal = ({ open, onClose, onCreated }: Props) => {
 		if (selectedPath == null) return;
 		setScanning(true);
 		setError(null);
-		const response = await parsingApi.scanSources(selectedPath);
+		const response = await parsingApi.scanSources(selectedPath, engine === 'vlm');
 		setScanning(false);
 		if (response.error || !response.data) {
 			setError(response.message ?? t('Could not scan this folder.'));
@@ -140,17 +147,20 @@ export const ParsingFolderTaskModal = ({ open, onClose, onCreated }: Props) => {
 		if (selectedPath == null || scan == null || scan.count === 0 || submitting) return;
 		setSubmitting(true);
 		setError(null);
+		const vlm = engine === 'vlm';
 		const response = await parsingApi.createTaskFromFolder({
 			path: selectedPath,
 			name: name.trim() || undefined,
 			profile,
 			options: {
+				engine,
+				...(vlm ? { vlm_prompt: vlmPrompt.trim() || undefined } : {}),
 				output_formats: outputFormats,
 				keep_header_footer: keepHeaderFooter,
 				element_formats: elementFormats,
 			},
-			page_start: pageStart.trim() === '' ? undefined : Number(pageStart),
-			page_end: pageEnd.trim() === '' ? undefined : Number(pageEnd),
+			page_start: vlm || pageStart.trim() === '' ? undefined : Number(pageStart),
+			page_end: vlm || pageEnd.trim() === '' ? undefined : Number(pageEnd),
 		});
 		setSubmitting(false);
 		if (response.error || !response.data) {
@@ -341,6 +351,65 @@ export const ParsingFolderTaskModal = ({ open, onClose, onCreated }: Props) => {
 				</section>
 
 				<section className="space-y-3 p-5">
+					<div className="space-y-2 rounded-lg border border-zinc-200 p-3 dark:border-zinc-700">
+						<h3 className="text-xs font-semibold text-heading dark:text-zinc-100">
+							{t('Parsing engine')}
+						</h3>
+						<label className="flex items-start gap-2 text-xs text-heading dark:text-zinc-200">
+							<input
+								type="radio"
+								name="parsing-engine"
+								className="mt-0.5"
+								checked={engine === 'standard'}
+								onChange={() => {
+									setEngine('standard');
+									setScan(null);
+								}}
+							/>
+							<span>
+								<span className="font-medium">{t('Standard (layout + OCR)')}</span>
+								<span className="block text-[10px] text-secondary">
+									{t(
+										'Layout analysis and recognition, the same pipeline as the upload workspace.',
+									)}
+								</span>
+							</span>
+						</label>
+						<label className="flex items-start gap-2 text-xs text-heading dark:text-zinc-200">
+							<input
+								type="radio"
+								name="parsing-engine"
+								className="mt-0.5"
+								checked={engine === 'vlm'}
+								onChange={() => {
+									setEngine('vlm');
+									setScan(null);
+								}}
+							/>
+							<span>
+								<span className="font-medium">{t('VLM (images only)')}</span>
+								<span className="block text-[10px] text-secondary">
+									{t(
+										'The configured vision model reads each image directly. PDFs are not supported.',
+									)}
+								</span>
+							</span>
+						</label>
+					</div>
+					{engine === 'vlm' && (
+						<label className="flex flex-col gap-1 text-[11px] text-secondary">
+							{t('Image parsing prompt')}
+							<textarea
+								rows={6}
+								value={vlmPrompt}
+								onChange={(event) => setVlmPrompt(event.target.value)}
+								className={`${textField} h-auto py-1.5 leading-relaxed`}
+							/>
+							<span className="text-[10px]">
+								{t('Sent to the vision model for every image in this task.')}
+							</span>
+						</label>
+					)}
 					<h3 className="text-xs font-semibold text-heading dark:text-zinc-100">
 						{t('Parsing options')}
 					</h3>
@@ -353,105 +422,121 @@ export const ParsingFolderTaskModal = ({ open, onClose, onCreated }: Props) => {
 							className={textField}
 						/>
 					</label>
-					<label className="flex flex-col gap-1 text-[11px] text-secondary">
-						{t('Parsing profile')}
-						<select
-							value={profile}
-							onChange={(event) => setProfile(event.target.value)}
-							className={textField}
-						>
-							{profiles.map((item) => (
-								<option key={item.name} value={item.name}>
-									{item.name} · {item.description}
-								</option>
-							))}
-						</select>
-					</label>
-					<div>
-						<p className="mb-1 text-[11px] text-secondary">{t('Output')}</p>
-						<div className="flex flex-wrap gap-3 text-xs">
-							{(capabilities?.output_formats ?? ['markdown', 'json']).map(
-								(format) => (
-									<label key={format} className="flex items-center gap-1.5">
+					{engine === 'standard' && (
+						<>
+							<label className="flex flex-col gap-1 text-[11px] text-secondary">
+								{t('Parsing profile')}
+								<select
+									value={profile}
+									onChange={(event) => setProfile(event.target.value)}
+									className={textField}
+								>
+									{profiles.map((item) => (
+										<option key={item.name} value={item.name}>
+											{item.name} · {item.description}
+										</option>
+									))}
+								</select>
+							</label>
+							<div>
+								<p className="mb-1 text-[11px] text-secondary">{t('Output')}</p>
+								<div className="flex flex-wrap gap-3 text-xs">
+									{(capabilities?.output_formats ?? ['markdown', 'json']).map(
+										(format) => (
+											<label
+												key={format}
+												className="flex items-center gap-1.5"
+											>
+												<input
+													type="checkbox"
+													checked={outputFormats.includes(format)}
+													onChange={(event) =>
+														setOutputFormats((current) =>
+															event.target.checked
+																? [...current, format]
+																: current.filter(
+																		(item) => item !== format,
+																	),
+														)
+													}
+												/>
+												{format}
+											</label>
+										),
+									)}
+									<label className="flex items-center gap-1.5">
 										<input
 											type="checkbox"
-											checked={outputFormats.includes(format)}
+											checked={keepHeaderFooter}
 											onChange={(event) =>
-												setOutputFormats((current) =>
-													event.target.checked
-														? [...current, format]
-														: current.filter((item) => item !== format),
-												)
+												setKeepHeaderFooter(event.target.checked)
 											}
 										/>
-										{format}
+										{t('Keep header and footer')}
 									</label>
-								),
-							)}
-							<label className="flex items-center gap-1.5">
-								<input
-									type="checkbox"
-									checked={keepHeaderFooter}
-									onChange={(event) => setKeepHeaderFooter(event.target.checked)}
-								/>
-								{t('Keep header and footer')}
-							</label>
-						</div>
-					</div>
-					<div>
-						<p className="mb-1 text-[11px] text-secondary">{t('Element formats')}</p>
-						<div className="grid grid-cols-2 gap-2">
-							{Object.entries(capabilities?.element_formats ?? {}).map(
-								([element, values]) => (
-									<label key={element} className="flex flex-col gap-1">
-										<span className="text-[10px] text-secondary">
-											{element}
-										</span>
-										<select
-											value={elementFormats[element] ?? values[0]}
-											onChange={(event) =>
-												setElementFormats((current) => ({
-													...current,
-													[element]: event.target.value,
-												}))
-											}
-											className={textField}
-										>
-											{values.map((value) => (
-												<option key={value} value={value}>
-													{t(ELEMENT_LABELS[element]?.[value] ?? value)}
-												</option>
-											))}
-										</select>
-									</label>
-								),
-							)}
-						</div>
-					</div>
-					<div className="grid grid-cols-2 gap-2">
-						<label className="flex flex-col gap-1 text-[11px] text-secondary">
-							{t('Start page')}
-							<input
-								type="number"
-								min={1}
-								value={pageStart}
-								onChange={(event) => setPageStart(event.target.value)}
-								placeholder={t('optional')}
-								className={textField}
-							/>
-						</label>
-						<label className="flex flex-col gap-1 text-[11px] text-secondary">
-							{t('End page')}
-							<input
-								type="number"
-								min={1}
-								value={pageEnd}
-								onChange={(event) => setPageEnd(event.target.value)}
-								placeholder={t('optional')}
-								className={textField}
-							/>
-						</label>
-					</div>
+								</div>
+							</div>
+							<div>
+								<p className="mb-1 text-[11px] text-secondary">
+									{t('Element formats')}
+								</p>
+								<div className="grid grid-cols-2 gap-2">
+									{Object.entries(capabilities?.element_formats ?? {}).map(
+										([element, values]) => (
+											<label key={element} className="flex flex-col gap-1">
+												<span className="text-[10px] text-secondary">
+													{element}
+												</span>
+												<select
+													value={elementFormats[element] ?? values[0]}
+													onChange={(event) =>
+														setElementFormats((current) => ({
+															...current,
+															[element]: event.target.value,
+														}))
+													}
+													className={textField}
+												>
+													{values.map((value) => (
+														<option key={value} value={value}>
+															{t(
+																ELEMENT_LABELS[element]?.[value] ??
+																	value,
+															)}
+														</option>
+													))}
+												</select>
+											</label>
+										),
+									)}
+								</div>
+							</div>
+							<div className="grid grid-cols-2 gap-2">
+								<label className="flex flex-col gap-1 text-[11px] text-secondary">
+									{t('Start page')}
+									<input
+										type="number"
+										min={1}
+										value={pageStart}
+										onChange={(event) => setPageStart(event.target.value)}
+										placeholder={t('optional')}
+										className={textField}
+									/>
+								</label>
+								<label className="flex flex-col gap-1 text-[11px] text-secondary">
+									{t('End page')}
+									<input
+										type="number"
+										min={1}
+										value={pageEnd}
+										onChange={(event) => setPageEnd(event.target.value)}
+										placeholder={t('optional')}
+										className={textField}
+									/>
+								</label>
+							</div>
+						</>
+					)}
 					{error != null && (
 						<p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-700">
 							{error}
@@ -464,7 +549,7 @@ export const ParsingFolderTaskModal = ({ open, onClose, onCreated }: Props) => {
 				<span className="text-[11px] text-secondary dark:text-zinc-400">
 					{scan == null
 						? t('Select a folder and scan it first.')
-						: healthOk === false
+						: (engine === 'vlm' ? backendOk === false : healthOk === false)
 							? t('Parsing services need attention.')
 							: t('{count} documents will be parsed into the result library.', {
 									count: scan.count,
@@ -483,7 +568,7 @@ export const ParsingFolderTaskModal = ({ open, onClose, onCreated }: Props) => {
 							scan.count === 0 ||
 							selectedPath == null ||
 							outputFormats.length === 0 ||
-							healthOk === false
+							(engine === 'vlm' ? backendOk === false : healthOk === false)
 						}
 						onClick={() => void start()}
 					>

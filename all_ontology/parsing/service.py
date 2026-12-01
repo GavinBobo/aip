@@ -21,8 +21,10 @@ import asyncio
 import mimetypes
 import json
 import logging
+import os
 import re
 import shutil
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -35,6 +37,7 @@ from all_ontology.parsing import settings as parsing_settings
 from all_ontology.parsing.config.settings import DEFAULT_IMAGE_VLM_PROMPT, settings
 from all_ontology.parsing.image_understanding import understand_result_images
 from all_ontology.parsing.model.backend import model_backend
+from all_ontology.parsing.model.client import model_client
 from all_ontology.parsing.pipeline.errors import (
     ParsingCancelledError,
     get_error_status_code,
@@ -104,6 +107,24 @@ SUPPORTED_ELEMENT_FORMATS = {
     "table": {"html", "markdown", "image"},
     "cs": {"smiles", "image"},
 }
+
+#: Which parser a task asks for. ``standard`` is the layout + recognition
+#: pipeline; ``vlm`` reads each image with the configured vision model.
+STANDARD_ENGINE = "standard"
+VLM_ENGINE = "vlm"
+
+#: Default prompt for a page read by the vision model. A task may override it.
+VLM_PAGE_PROMPT = (
+    "Transcribe this document page as GitHub-flavoured Markdown. Keep the "
+    "reading order, headings, lists, tables and formulas; write tables as "
+    "HTML and formulas as $$...$$. Return only the transcription - no "
+    "commentary, no description of the image, and no invented text. Write "
+    "[illegible] where the page cannot be read."
+)
+
+#: Token budget for one such page. The image-understanding default (1024) is
+#: sized for a figure; a full page needs more room.
+VLM_PAGE_MAX_TOKENS = int(os.environ.get("PARSING_PAGE_VLM_MAX_TOKENS", "4096"))
 FUNCTIONAL_ELEMENT_FORMATS = {
     "image": {"url", "base64", "none"},
     "formula": {"latex"},
@@ -750,6 +771,93 @@ async def parse_now(
     }
 
 
+async def parse_vlm_now(
+    file_bytes: bytes,
+    file_name: str,
+    *,
+    prompt: str,
+    max_tokens: int = VLM_PAGE_MAX_TOKENS,
+    instance: Instance | None = None,
+    extra_metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Read one image with the vision model instead of the layout pipeline.
+
+    This engine exists for images the pipeline reads badly - photographs,
+    stylised layouts, handwriting. The result has the same shape as
+    :func:`parse_now`, with the whole page as one Markdown block, so the result
+    library, the page viewer and the editors work unchanged.
+    """
+    import cv2
+    import numpy as np
+
+    image = cv2.imdecode(np.frombuffer(file_bytes, np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise HTTPException(
+            status_code=422, detail=f"{file_name} could not be decoded as an image."
+        )
+    height, width = int(image.shape[0]), int(image.shape[1])
+    reading_prompt = prompt or VLM_PAGE_PROMPT
+    started = time.monotonic()
+    try:
+        text = str(
+            await model_client.describe_image(
+                reading_prompt, image, max_tokens=max_tokens
+            )
+            or ""
+        ).strip()
+    except Exception as error:  # noqa: BLE001 - the caller gets the reason
+        raise HTTPException(
+            status_code=502,
+            detail=f"The vision model could not read {file_name}: {error}",
+        ) from error
+    if not text:
+        raise HTTPException(
+            status_code=502,
+            detail=f"The vision model returned an empty reading for {file_name}.",
+        )
+    metadata: dict[str, Any] = {
+        "page_num": 1,
+        "processing_time_ms": int((time.monotonic() - started) * 1000),
+        "quality": {},
+        "engine": VLM_ENGINE,
+        "vlm_prompt": reading_prompt,
+    }
+    if extra_metadata:
+        metadata.update(extra_metadata)
+    result: dict[str, Any] = {
+        "file_name": file_name,
+        "outputs": {
+            "markdown": text,
+            "json": {
+                "pages": [
+                    {
+                        "page_num": 0,
+                        "page_size": {"w": width, "h": height},
+                        "blocks": [
+                            {
+                                "idx": 0,
+                                "type": "Text",
+                                "bbox": [0.0, 0.0, float(width), float(height)],
+                                "content": text,
+                                "format": "markdown",
+                            }
+                        ],
+                    }
+                ]
+            },
+        },
+        "metadata": metadata,
+        "images": [],
+    }
+    if instance is not None:
+        metadata["instance_id"] = instance.id
+        metadata["stored_path"] = str(instance.source)
+        markdown_path = write_result(instance, result)
+        if markdown_path is not None:
+            metadata["parsed_md_path"] = str(markdown_path)
+    return result
+
+
 async def submit_job(file_bytes: bytes, file_name: str, options: ParseOptions) -> str:
     """Queue a parse; the work runs in the background on this process."""
     await ensure_ready()
@@ -840,6 +948,8 @@ async def capabilities() -> dict[str, Any]:
             "max_tokens": settings.pipeline.image_vlm_max_tokens,
             "concurrency": settings.pipeline.image_vlm_concurrency,
         },
+        "vlm_prompt": VLM_PAGE_PROMPT,
+        "vlm_max_tokens": VLM_PAGE_MAX_TOKENS,
     }
 
 

@@ -262,7 +262,7 @@ export const ParsingLibraryView = () => {
 								disabled={page === 0}
 								onClick={() => setPage((current) => Math.max(0, current - 1))}
 							>
-								{t('Previous')}
+								{t('Previous page')}
 							</Button>
 							<Button
 								theme={ButtonTheme.Secondary}
@@ -270,7 +270,7 @@ export const ParsingLibraryView = () => {
 								disabled={(page + 1) * PAGE_SIZE >= total}
 								onClick={() => setPage((current) => current + 1)}
 							>
-								{t('Next')}
+								{t('Next page')}
 							</Button>
 						</div>
 					</div>

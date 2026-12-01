@@ -74,6 +74,9 @@ export type ParsingCapabilities = {
 	element_formats: Record<string, string[]>;
 	element_format_defaults: Record<string, string>;
 	model_options: string[];
+	/** Default prompt for the VLM engine, so the form can prefill it. */
+	vlm_prompt?: string;
+	vlm_max_tokens?: number;
 	image_understanding?: {
 		enabled: boolean;
 		min_area_px: number;
@@ -330,8 +333,11 @@ export const parsingApi = {
 		),
 
 	/** Recursively find every PDF below one selected shared folder. */
-	scanSources: (path: string) =>
-		requests.post<{ data: ParsingSourceScan }>('parsing/sources/scan', { path }),
+	scanSources: (path: string, imagesOnly = false) =>
+		requests.post<{ data: ParsingSourceScan }>('parsing/sources/scan', {
+			path,
+			images_only: imagesOnly,
+		}),
 
 	/** Create one durable batch task from every PDF below the selected folder. */
 	createTaskFromFolder: (input: {

@@ -15,6 +15,37 @@ export const zh: Record<string, string> = {
 	'This page was re-read by the vision model.': '这一页已由多模态模型重新解析。',
 	'Read page {0} with the configured vision model.':
 		'用已配置的多模态模型重新解析第 {0} 页。',
+	'Previous page': '上一页',
+	'Next page': '下一页',
+	'Image understanding': '图像理解',
+	'Interpret images above the pixel-area threshold':
+		'对超过像素面积阈值的图片进行理解',
+	'Minimum pixel area': '最小像素面积',
+	'Image interpretation prompt': '图像理解提示词',
+	'New rule': '新建规则',
+	'Rule name': '规则名称',
+	'Rule statement': '规则陈述',
+	'Scope (optional)': '适用范围（可选）',
+	'Condition (optional)': '条件（可选）',
+	'Roles (comma separated)': '角色（逗号分隔）',
+	'Create rule': '创建规则',
+	'Failed to create the rule.': '创建规则失败。',
+	'Evidence image': '证据图片',
+	'Parsing engine': '解析引擎',
+	'Standard (layout + OCR)': '标准解析（版面 + OCR）',
+	'Layout analysis and recognition, the same pipeline as the upload workspace.':
+		'版面分析与文字识别，和上传工作台使用同一套流程。',
+	'VLM (images only)': 'VLM 解析（仅图片）',
+	'The configured vision model reads each image directly. PDFs are not supported.':
+		'由已配置的多模态模型直接阅读图片；不支持 PDF。',
+	'Image parsing prompt': '图片解析提示词',
+	'Sent to the vision model for every image in this task.':
+		'任务中的每张图片都会附带这段提示词。',
+	'Layout analysis, recognition and block assembly.': '版面分析、文字识别与块组装。',
+	'VLM parsing accepts images only.': 'VLM 解析只支持图片文件。',
+	'Upload one or more images. Each image is read by the configured vision model and becomes a durable task.':
+		'可以一次上传多张图片，每张都由已配置的多模态模型直接解析并生成持久化任务。',
+	'Drop images here, or': '把图片拖到这里，或',
 	// Navigation and page names
 	Chat: '对话',
 	Discovery: '发现',

@@ -35,6 +35,8 @@ const formatBytes = (bytes: number): string => {
 
 const fileKey = (file: File): string => `${file.name}:${file.size}:${file.lastModified}`;
 
+const IMAGE_NAME = /\.(png|jpe?g|webp|bmp|tiff?)$/i;
+
 const statusClass = (status: string): string => {
 	if (status === 'succeeded') return 'bg-emerald-100 text-emerald-700';
 	if (status === 'failed') return 'bg-red-100 text-red-700';
@@ -53,6 +55,8 @@ export const ParsingWorkspace = () => {
 	const [checking, setChecking] = useState(false);
 	const [files, setFiles] = useState<File[]>([]);
 	const [profile, setProfile] = useState('standard');
+	const [engine, setEngine] = useState<'standard' | 'vlm'>('standard');
+	const [vlmPrompt, setVlmPrompt] = useState('');
 	const [outputFormats, setOutputFormats] = useState<string[]>(['markdown', 'json']);
 	const [keepHeaderFooter, setKeepHeaderFooter] = useState(false);
 	const [elementFormats, setElementFormats] = useState<Record<string, string>>({});
@@ -75,6 +79,7 @@ export const ParsingWorkspace = () => {
 				if (!capsResponse.error && capsResponse.data) {
 					setCapabilities(capsResponse.data);
 					setElementFormats(capsResponse.data.element_format_defaults ?? {});
+					setVlmPrompt((current) => current || (capsResponse.data?.vlm_prompt ?? ''));
 					const image = capsResponse.data.image_understanding;
 					if (image) {
 						setImageUnderstanding(image.enabled);
@@ -133,15 +138,25 @@ export const ParsingWorkspace = () => {
 		return () => window.clearInterval(timer);
 	}, [task?.id, task?.status]);
 
-	const addFiles = useCallback((picked: FileList | null) => {
-		if (picked == null) return;
-		const incoming = Array.from(picked);
-		if (incoming.length === 0) return;
-		setFiles((current) => {
-			const known = new Set(current.map(fileKey));
-			return [...current, ...incoming.filter((file) => !known.has(fileKey(file)))];
-		});
-	}, []);
+	const addFiles = useCallback(
+		(picked: FileList | null) => {
+			if (picked == null) return;
+			const pickedFiles = Array.from(picked);
+			const incoming =
+				engine === 'vlm'
+					? pickedFiles.filter((file) => IMAGE_NAME.test(file.name))
+					: pickedFiles;
+			if (engine === 'vlm' && incoming.length < pickedFiles.length) {
+				setError(t('VLM parsing accepts images only.'));
+			}
+			if (incoming.length === 0) return;
+			setFiles((current) => {
+				const known = new Set(current.map(fileKey));
+				return [...current, ...incoming.filter((file) => !known.has(fileKey(file)))];
+			});
+		},
+		[engine],
+	);
 
 	const start = async () => {
 		if (files.length === 0 || submitting) return;
@@ -151,9 +166,12 @@ export const ParsingWorkspace = () => {
 		const form = new FormData();
 		for (const file of files) form.append('files', file);
 		form.append('profile', profile);
+		const vlm = engine === 'vlm';
 		form.append(
 			'options',
 			JSON.stringify({
+				engine,
+				...(vlm ? { vlm_prompt: vlmPrompt.trim() || undefined } : {}),
 				output_formats: outputFormats,
 				keep_header_footer: keepHeaderFooter,
 				element_formats: elementFormats,
@@ -162,8 +180,8 @@ export const ParsingWorkspace = () => {
 				image_min_area_px: Number(imageMinArea) || 0,
 			}),
 		);
-		if (pageStart.trim() !== '') form.append('page_start', pageStart.trim());
-		if (pageEnd.trim() !== '') form.append('page_end', pageEnd.trim());
+		if (!vlm && pageStart.trim() !== '') form.append('page_start', pageStart.trim());
+		if (!vlm && pageEnd.trim() !== '') form.append('page_end', pageEnd.trim());
 		const response = await parsingApi.createTask(form);
 		setSubmitting(false);
 		if (response.error || !response.data) {
@@ -186,9 +204,13 @@ export const ParsingWorkspace = () => {
 						{t('Parsing Workspace')}
 					</h1>
 					<p className="mt-1 max-w-3xl text-xs leading-relaxed text-secondary dark:text-zinc-400">
-						{t(
-							'Upload one or more PDFs or images. Each file becomes a durable task with page-level progress, cancel, retry, and a reviewable result.',
-						)}
+						{engine === 'vlm'
+							? t(
+									'Upload one or more images. Each image is read by the configured vision model and becomes a durable task.',
+								)
+							: t(
+									'Upload one or more PDFs or images. Each file becomes a durable task with page-level progress, cancel, retry, and a reviewable result.',
+								)}
 					</p>
 				</div>
 				<div className="flex items-center gap-2">
@@ -271,7 +293,9 @@ export const ParsingWorkspace = () => {
 								<Icon name={IconName.Spreadsheet} className="h-4 w-4" />
 							</span>
 							<p className="text-xs text-body dark:text-zinc-300">
-								{t('Drop PDFs or images here, or')}{' '}
+								{engine === 'vlm'
+									? t('Drop images here, or')
+									: t('Drop PDFs or images here, or')}{' '}
 								<button
 									type="button"
 									className="text-[#5c9200] underline dark:text-[#a3e635]"
@@ -335,7 +359,11 @@ export const ParsingWorkspace = () => {
 							ref={inputRef}
 							type="file"
 							multiple
-							accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff"
+							accept={
+								engine === 'vlm'
+									? '.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff'
+									: '.pdf,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff'
+							}
 							className="hidden"
 							onChange={(event) => {
 								addFiles(event.target.files);
@@ -344,147 +372,215 @@ export const ParsingWorkspace = () => {
 						/>
 					</div>
 
-					<div className="space-y-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-700">
+					<div className="space-y-2 rounded-lg border border-zinc-200 p-4 dark:border-zinc-700">
 						<h2 className="text-xs font-semibold text-heading dark:text-zinc-100">
-							{t('Parsing profile')}
+							{t('Parsing engine')}
 						</h2>
-						<select
-							value={profile}
-							disabled={busy}
-							onChange={(event) => setProfile(event.target.value)}
-							className="h-9 w-full rounded-md border border-zinc-300 bg-white px-2 text-xs dark:border-zinc-600 dark:bg-zinc-900"
-						>
-							{profiles.map((item) => (
-								<option key={item.name} value={item.name}>
-									{item.name} · {item.description}
-								</option>
-							))}
-						</select>
-						<div className="grid grid-cols-2 gap-2">
+						<label className="flex items-start gap-2 text-xs text-heading dark:text-zinc-200">
+							<input
+								type="radio"
+								name="workspace-engine"
+								className="mt-0.5"
+								disabled={busy}
+								checked={engine === 'standard'}
+								onChange={() => setEngine('standard')}
+							/>
+							<span>
+								<span className="font-medium">{t('Standard (layout + OCR)')}</span>
+								<span className="block text-[10px] text-secondary">
+									{t('Layout analysis, recognition and block assembly.')}
+								</span>
+							</span>
+						</label>
+						<label className="flex items-start gap-2 text-xs text-heading dark:text-zinc-200">
+							<input
+								type="radio"
+								name="workspace-engine"
+								className="mt-0.5"
+								disabled={busy}
+								checked={engine === 'vlm'}
+								onChange={() => {
+									setEngine('vlm');
+									setFiles((current) =>
+										current.filter((file) => IMAGE_NAME.test(file.name)),
+									);
+								}}
+							/>
+							<span>
+								<span className="font-medium">{t('VLM (images only)')}</span>
+								<span className="block text-[10px] text-secondary">
+									{t(
+										'The configured vision model reads each image directly. PDFs are not supported.',
+									)}
+								</span>
+							</span>
+						</label>
+						{engine === 'vlm' && (
 							<label className="flex flex-col gap-1 text-[11px] text-secondary">
-								{t('Start page')}
-								<input
-									type="number"
-									min={1}
-									value={pageStart}
-									onChange={(event) => setPageStart(event.target.value)}
-									placeholder={t('optional')}
-									className="h-8 rounded-md border border-zinc-300 bg-white px-2 text-xs text-body dark:border-zinc-600 dark:bg-zinc-900"
-								/>
-							</label>
-							<label className="flex flex-col gap-1 text-[11px] text-secondary">
-								{t('End page')}
-								<input
-									type="number"
-									min={1}
-									value={pageEnd}
-									onChange={(event) => setPageEnd(event.target.value)}
-									placeholder={t('optional')}
-									className="h-8 rounded-md border border-zinc-300 bg-white px-2 text-xs text-body dark:border-zinc-600 dark:bg-zinc-900"
-								/>
-							</label>
-						</div>
-
-						<h2 className="pt-1 text-xs font-semibold text-heading dark:text-zinc-100">
-							{t('Output')}
-						</h2>
-						<div className="flex flex-wrap gap-4 text-xs">
-							{(capabilities?.output_formats ?? ['markdown', 'json']).map(
-								(format) => (
-									<label key={format} className="flex items-center gap-1.5">
-										<input
-											type="checkbox"
-											checked={outputFormats.includes(format)}
-											onChange={(event) =>
-												setOutputFormats((current) =>
-													event.target.checked
-														? [...current, format]
-														: current.filter((item) => item !== format),
-												)
-											}
-										/>
-										{format}
-									</label>
-								),
-							)}
-							<label className="flex items-center gap-1.5">
-								<input
-									type="checkbox"
-									checked={keepHeaderFooter}
-									onChange={(event) => setKeepHeaderFooter(event.target.checked)}
-								/>
-								{t('Keep header and footer')}
-							</label>
-						</div>
-
-						<h2 className="pt-1 text-xs font-semibold text-heading dark:text-zinc-100">
-							{t('Image understanding')}
-						</h2>
-						<div className="space-y-2 rounded-lg border border-zinc-200 p-3 dark:border-zinc-700">
-							<label className="flex items-center gap-1.5 text-xs">
-								<input
-									type="checkbox"
-									checked={imageUnderstanding}
-									onChange={(event) =>
-										setImageUnderstanding(event.target.checked)
-									}
-								/>
-								{t('Interpret images above the pixel-area threshold')}
-							</label>
-							<label className="flex flex-col gap-1 text-[11px] text-secondary">
-								{t('Minimum pixel area')}
-								<input
-									type="number"
-									min={0}
-									value={imageMinArea}
-									disabled={!imageUnderstanding}
-									onChange={(event) => setImageMinArea(event.target.value)}
-									className="h-8 rounded-md border border-zinc-300 bg-white px-2 text-xs text-body disabled:opacity-50 dark:border-zinc-600 dark:bg-zinc-900"
-								/>
-							</label>
-							<label className="flex flex-col gap-1 text-[11px] text-secondary">
-								{t('Image interpretation prompt')}
+								{t('Image parsing prompt')}
 								<textarea
-									rows={3}
-									value={imagePrompt}
-									disabled={!imageUnderstanding}
-									onChange={(event) => setImagePrompt(event.target.value)}
+									rows={5}
+									value={vlmPrompt}
+									disabled={busy}
+									onChange={(event) => setVlmPrompt(event.target.value)}
 									className="rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-body disabled:opacity-50 dark:border-zinc-600 dark:bg-zinc-900"
 								/>
+								<span className="text-[10px]">
+									{t('Sent to the vision model for every image in this task.')}
+								</span>
 							</label>
-						</div>
-
-						<h2 className="pt-1 text-xs font-semibold text-heading dark:text-zinc-100">
-							{t('Element formats')}
-						</h2>
-						<div className="grid grid-cols-2 gap-2">
-							{Object.entries(capabilities?.element_formats ?? {}).map(
-								([element, values]) => (
-									<label key={element} className="flex flex-col gap-1">
-										<span className="text-[11px] text-secondary">
-											{element}
-										</span>
-										<select
-											value={elementFormats[element] ?? values[0]}
-											onChange={(event) =>
-												setElementFormats((current) => ({
-													...current,
-													[element]: event.target.value,
-												}))
-											}
-											className="h-8 rounded-md border border-zinc-300 bg-white px-2 text-xs dark:border-zinc-600 dark:bg-zinc-900"
-										>
-											{values.map((value) => (
-												<option key={value} value={value}>
-													{t(ELEMENT_LABELS[element]?.[value] ?? value)}
-												</option>
-											))}
-										</select>
-									</label>
-								),
-							)}
-						</div>
+						)}
 					</div>
+					{engine === 'standard' && (
+						<div className="space-y-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-700">
+							<h2 className="text-xs font-semibold text-heading dark:text-zinc-100">
+								{t('Parsing profile')}
+							</h2>
+							<select
+								value={profile}
+								disabled={busy}
+								onChange={(event) => setProfile(event.target.value)}
+								className="h-9 w-full rounded-md border border-zinc-300 bg-white px-2 text-xs dark:border-zinc-600 dark:bg-zinc-900"
+							>
+								{profiles.map((item) => (
+									<option key={item.name} value={item.name}>
+										{item.name} · {item.description}
+									</option>
+								))}
+							</select>
+							<div className="grid grid-cols-2 gap-2">
+								<label className="flex flex-col gap-1 text-[11px] text-secondary">
+									{t('Start page')}
+									<input
+										type="number"
+										min={1}
+										value={pageStart}
+										onChange={(event) => setPageStart(event.target.value)}
+										placeholder={t('optional')}
+										className="h-8 rounded-md border border-zinc-300 bg-white px-2 text-xs text-body dark:border-zinc-600 dark:bg-zinc-900"
+									/>
+								</label>
+								<label className="flex flex-col gap-1 text-[11px] text-secondary">
+									{t('End page')}
+									<input
+										type="number"
+										min={1}
+										value={pageEnd}
+										onChange={(event) => setPageEnd(event.target.value)}
+										placeholder={t('optional')}
+										className="h-8 rounded-md border border-zinc-300 bg-white px-2 text-xs text-body dark:border-zinc-600 dark:bg-zinc-900"
+									/>
+								</label>
+							</div>
+
+							<h2 className="pt-1 text-xs font-semibold text-heading dark:text-zinc-100">
+								{t('Output')}
+							</h2>
+							<div className="flex flex-wrap gap-4 text-xs">
+								{(capabilities?.output_formats ?? ['markdown', 'json']).map(
+									(format) => (
+										<label key={format} className="flex items-center gap-1.5">
+											<input
+												type="checkbox"
+												checked={outputFormats.includes(format)}
+												onChange={(event) =>
+													setOutputFormats((current) =>
+														event.target.checked
+															? [...current, format]
+															: current.filter(
+																	(item) => item !== format,
+																),
+													)
+												}
+											/>
+											{format}
+										</label>
+									),
+								)}
+								<label className="flex items-center gap-1.5">
+									<input
+										type="checkbox"
+										checked={keepHeaderFooter}
+										onChange={(event) =>
+											setKeepHeaderFooter(event.target.checked)
+										}
+									/>
+									{t('Keep header and footer')}
+								</label>
+							</div>
+
+							<h2 className="pt-1 text-xs font-semibold text-heading dark:text-zinc-100">
+								{t('Image understanding')}
+							</h2>
+							<div className="space-y-2 rounded-lg border border-zinc-200 p-3 dark:border-zinc-700">
+								<label className="flex items-center gap-1.5 text-xs">
+									<input
+										type="checkbox"
+										checked={imageUnderstanding}
+										onChange={(event) =>
+											setImageUnderstanding(event.target.checked)
+										}
+									/>
+									{t('Interpret images above the pixel-area threshold')}
+								</label>
+								<label className="flex flex-col gap-1 text-[11px] text-secondary">
+									{t('Minimum pixel area')}
+									<input
+										type="number"
+										min={0}
+										value={imageMinArea}
+										disabled={!imageUnderstanding}
+										onChange={(event) => setImageMinArea(event.target.value)}
+										className="h-8 rounded-md border border-zinc-300 bg-white px-2 text-xs text-body disabled:opacity-50 dark:border-zinc-600 dark:bg-zinc-900"
+									/>
+								</label>
+								<label className="flex flex-col gap-1 text-[11px] text-secondary">
+									{t('Image interpretation prompt')}
+									<textarea
+										rows={3}
+										value={imagePrompt}
+										disabled={!imageUnderstanding}
+										onChange={(event) => setImagePrompt(event.target.value)}
+										className="rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-body disabled:opacity-50 dark:border-zinc-600 dark:bg-zinc-900"
+									/>
+								</label>
+							</div>
+
+							<h2 className="pt-1 text-xs font-semibold text-heading dark:text-zinc-100">
+								{t('Element formats')}
+							</h2>
+							<div className="grid grid-cols-2 gap-2">
+								{Object.entries(capabilities?.element_formats ?? {}).map(
+									([element, values]) => (
+										<label key={element} className="flex flex-col gap-1">
+											<span className="text-[11px] text-secondary">
+												{element}
+											</span>
+											<select
+												value={elementFormats[element] ?? values[0]}
+												onChange={(event) =>
+													setElementFormats((current) => ({
+														...current,
+														[element]: event.target.value,
+													}))
+												}
+												className="h-8 rounded-md border border-zinc-300 bg-white px-2 text-xs dark:border-zinc-600 dark:bg-zinc-900"
+											>
+												{values.map((value) => (
+													<option key={value} value={value}>
+														{t(
+															ELEMENT_LABELS[element]?.[value] ??
+																value,
+														)}
+													</option>
+												))}
+											</select>
+										</label>
+									),
+								)}
+							</div>
+						</div>
+					)}
 
 					<div className="flex items-center gap-3">
 						<Button
@@ -495,7 +591,8 @@ export const ParsingWorkspace = () => {
 								files.length === 0 ||
 								busy ||
 								outputFormats.length === 0 ||
-								(health != null && !health.ok)
+								(health != null &&
+									(engine === 'vlm' ? health.backend.ok !== true : !health.ok))
 							}
 							onClick={() => void start()}
 						>

@@ -60,20 +60,10 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-#: Tokens for one page read by the vision model. The image-understanding
-#: default (1024) is sized for a figure; a full page needs more room.
-PAGE_VLM_MAX_TOKENS = int(os.environ.get("PARSING_PAGE_VLM_MAX_TOKENS", "4096"))
-
-#: The manual "read this page with the VLM" prompt. Deliberately separate from
-#: the image-understanding prompt: that one describes a figure, this one
-#: transcribes a page.
-PAGE_VLM_PROMPT = (
-    "Transcribe this document page as GitHub-flavoured Markdown. Keep the "
-    "reading order, headings, lists, tables and formulas; write tables as "
-    "HTML and formulas as $$...$$. Return only the transcription - no "
-    "commentary, no description of the image, and no invented text. Write "
-    "[illegible] where the page cannot be read."
-)
+#: The manual page re-read and the VLM task engine share one prompt and token
+#: budget; both live in the service so the button and the engine cannot drift.
+PAGE_VLM_MAX_TOKENS = service.VLM_PAGE_MAX_TOKENS
+PAGE_VLM_PROMPT = service.VLM_PAGE_PROMPT
 
 
 def _task_feature_config(options: dict[str, Any]) -> str:
@@ -124,6 +114,8 @@ _MIME_BY_SUFFIX = {
 
 class ParsingSourceScanBody(BaseModel):
     path: str
+    #: The VLM engine reads images only, so its folder scan ignores PDFs.
+    images_only: bool = False
 
 
 class ParsingFolderTaskBody(ParsingSourceScanBody):
@@ -465,7 +457,7 @@ def scan_parsing_sources(body: ParsingSourceScanBody) -> dict:
     try:
         found = parsing_sources.scan_server_files(
             body.path,
-            suffixes=PARSING_SOURCE_SUFFIXES,
+            suffixes=IMAGE_SUFFIXES if body.images_only else PARSING_SOURCE_SUFFIXES,
             max_files=MAX_SCAN_FILES,
         )
     except ValueError as error:
@@ -537,6 +529,21 @@ async def create_parsing_task_from_folder(
         raise HTTPException(
             status_code=422, detail="该文件夹下没有找到 PDF 或图片文件。"
         )
+
+    engine = str(options_data.get("engine") or service.STANDARD_ENGINE)
+    if engine == service.VLM_ENGINE:
+        # The scan the operator saw was image-only, so PDFs in the same folder
+        # are skipped rather than turning the whole task into an error.
+        found = [
+            item
+            for item in found
+            if Path(item["name"]).suffix.lower() in IMAGE_SUFFIXES
+        ]
+        if not found:
+            raise HTTPException(
+                status_code=422,
+                detail="VLM 解析需要图片文件；这个文件夹里没有找到图片。",
+            )
 
     await parsing_settings.ensure_current()
     store.resolve_profile(body.profile)
@@ -619,6 +626,7 @@ async def create_parsing_task(
         raise HTTPException(status_code=422, detail="结束页不能小于起始页。")
 
     options_data = _safe_json(options, "options")
+    engine = str(options_data.get("engine") or service.STANDARD_ENGINE)
     parsed_options, errors = service.build_options(
         options_data.get("output_formats"),
         _task_feature_config(options_data),
@@ -636,6 +644,11 @@ async def create_parsing_task(
     try:
         for upload in files:
             payload, file_name = await _read_upload(upload)
+            if engine == service.VLM_ENGINE and _detect_kind(payload) == "PDF":
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"{file_name} 是 PDF；VLM 解析只支持图片。",
+                )
             instance = service.create_instance(payload, file_name)
             if instance is None:
                 raise HTTPException(

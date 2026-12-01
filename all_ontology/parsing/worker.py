@@ -285,26 +285,43 @@ class ParsingWorker:
 
         watcher = asyncio.create_task(watch_cancel())
         try:
-            result = await service.parse_now(
-                await asyncio.to_thread(instance.source.read_bytes),
-                document["file_name"],
-                parsed_options,
-                instance,
-                dpi=dpi,
-                page_range=page_range,
-                progress_cb=on_progress,
-                cancel_event=cancel_event,
-                extra_metadata={
-                    "run_id": run_id,
-                    "task_id": task_id,
-                    "profile": task["profile"],
-                    "model_snapshot": model_snapshot,
-                    "layout_snapshot": layout_snapshot,
-                    "pipeline_version": pipeline_version,
-                    "dpi": dpi,
-                    "page_range": page_range,
-                },
-            )
+            payload = await asyncio.to_thread(instance.source.read_bytes)
+            common_metadata = {
+                "run_id": run_id,
+                "task_id": task_id,
+                "profile": task["profile"],
+                "model_snapshot": model_snapshot,
+                "layout_snapshot": layout_snapshot,
+                "pipeline_version": pipeline_version,
+                "dpi": dpi,
+                "page_range": page_range,
+            }
+            if (
+                str(options.get("engine") or service.STANDARD_ENGINE)
+                == service.VLM_ENGINE
+            ):
+                result = await service.parse_vlm_now(
+                    payload,
+                    document["file_name"],
+                    prompt=str(options.get("vlm_prompt") or service.VLM_PAGE_PROMPT),
+                    max_tokens=int(
+                        options.get("vlm_max_tokens") or service.VLM_PAGE_MAX_TOKENS
+                    ),
+                    instance=instance,
+                    extra_metadata=common_metadata,
+                )
+            else:
+                result = await service.parse_now(
+                    payload,
+                    document["file_name"],
+                    parsed_options,
+                    instance,
+                    dpi=dpi,
+                    page_range=page_range,
+                    progress_cb=on_progress,
+                    cancel_event=cancel_event,
+                    extra_metadata=common_metadata,
+                )
             metadata = result.get("metadata") or {}
             json_output = (result.get("outputs") or {}).get("json") or {}
             pages = json_output.get("pages") if isinstance(json_output, dict) else None

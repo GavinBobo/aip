@@ -365,7 +365,7 @@ export const ParsingRunDetailView = ({ runId }: { runId: string }) => {
 												setSelected(null);
 											}}
 										>
-											{t('Previous')}
+											{t('Previous page')}
 										</Button>
 										<select
 											value={pageIndex}
@@ -394,7 +394,7 @@ export const ParsingRunDetailView = ({ runId }: { runId: string }) => {
 												setSelected(null);
 											}}
 										>
-											{t('Next')}
+											{t('Next page')}
 										</Button>
 										<span className="flex-1" />
 										<a
